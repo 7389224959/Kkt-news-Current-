@@ -1,12 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { getClients, deleteClient, getWorkers, saveClient } from '../services/workerService';
-import { Loader2, Trash2, Building, Phone, MapPin, Globe, CheckCircle, Store, Tag, Plus, X } from 'lucide-react';
+import { getReadableSupabaseError } from '../services/supabase';
+import { Loader2, Trash2, Building, Phone, MapPin, Globe, CheckCircle, Store, Tag, Plus, X, AlertTriangle, RefreshCw } from 'lucide-react';
 import { Worker } from '../types';
 
 export default function ManageClients() {
   const [clients, setClients] = useState<any[]>([]);
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newClient, setNewClient] = useState({ business_name: '', owner_name: '', phone: '', whatsapp: '', address: '', category: '', services: '', offer: '' });
   const [isSaving, setIsSaving] = useState(false);
@@ -17,13 +19,21 @@ export default function ManageClients() {
 
   const loadData = async () => {
     setIsLoading(true);
-    const [fetchedClients, fetchedWorkers] = await Promise.all([
-      getClients(),
-      getWorkers()
-    ]);
-    setClients(fetchedClients);
-    setWorkers(fetchedWorkers);
-    setIsLoading(false);
+    setLoadError(null);
+    try {
+      const [fetchedClients, fetchedWorkers] = await Promise.all([
+        getClients(),
+        getWorkers()
+      ]);
+      setClients(fetchedClients);
+      setWorkers(fetchedWorkers);
+    } catch (error) {
+      const readableError = getReadableSupabaseError(error, 'Failed to load clients.');
+      console.warn('Could not load clients:', readableError);
+      setLoadError(readableError);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleSaveClient = async (e: React.FormEvent) => {
@@ -56,6 +66,25 @@ export default function ManageClients() {
     return (
       <div className="flex justify-center items-center py-20">
         <Loader2 className="animate-spin text-blue-500 mr-2" /> Loading clients...
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-6 bg-red-50 border border-red-200 rounded-xl flex items-start gap-3">
+        <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
+        <div>
+          <h3 className="font-bold text-red-800 text-sm">Unable to load clients</h3>
+          <p className="text-red-700 text-sm mt-1">{loadError}</p>
+          <button
+            type="button"
+            onClick={loadData}
+            className="mt-3 text-xs font-bold text-red-700 hover:text-red-900 underline inline-flex items-center gap-1"
+          >
+            <RefreshCw size={12} /> Retry
+          </button>
+        </div>
       </div>
     );
   }

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Shield, FileText, AlertTriangle, Send, Image as ImageIcon, CheckCircle2, ChevronRight, Lock, Loader2 } from 'lucide-react';
 import { Helmet } from 'react-helmet-async';
-import { supabase, uploadImage } from '../services/supabase';
+import { assertSupabaseClient, uploadImage, getReadableSupabaseError } from '../services/supabase';
 import { Category } from '../types';
 
 const SubmitTipComplaint = () => {
@@ -18,6 +18,7 @@ const SubmitTipComplaint = () => {
     details: ''
   });
   const [isSuccess, setIsSuccess] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -31,7 +32,9 @@ const SubmitTipComplaint = () => {
     }
 
     setIsSubmitting(true);
+    setSubmitError(null);
     try {
+      const client = assertSupabaseClient();
       let evidenceUrl = '';
       if (evidenceFile) {
         evidenceUrl = await uploadImage(evidenceFile);
@@ -45,7 +48,7 @@ const SubmitTipComplaint = () => {
 
       const titlePrefix = submissionType === 'tip' ? 'News Tip' : 'Complaint';
       
-      const { error } = await supabase.from('articles').insert({
+      const { error } = await client.from('articles').insert({
         title: `${titlePrefix}: ${formData.subject}`,
         slug: `tip-complaint-${Date.now()}`,
         summary: `${titlePrefix} from ${formData.name || 'Anonymous'} in ${formData.location || 'Unknown location'}`,
@@ -63,8 +66,9 @@ const SubmitTipComplaint = () => {
       });
       setEvidenceFile(null);
     } catch (err: any) {
-      console.error(err);
-      alert('Failed to submit: ' + err.message);
+      const readableError = getReadableSupabaseError(err, 'Failed to submit. Please try again.');
+      console.warn('Could not submit tip/complaint:', readableError);
+      setSubmitError(readableError);
     } finally {
       setIsSubmitting(false);
     }
@@ -144,6 +148,12 @@ const SubmitTipComplaint = () => {
           </div>
 
           <form onSubmit={handleSubmit} className="p-8 md:p-12">
+            {submitError && (
+              <div className="mb-6 p-4 bg-red-50 border-l-4 border-red-600 rounded-r-xl flex items-start gap-3">
+                <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={18} />
+                <p className="text-sm text-red-700">{submitError}</p>
+              </div>
+            )}
             
             <div className="bg-slate-50 p-6 rounded-2xl border border-slate-200 mb-8 flex items-start gap-4">
               <Lock className="text-slate-400 flex-shrink-0 mt-1" size={24} />

@@ -1,15 +1,17 @@
 import { downloadSafe } from '../src/utils/fileUtils';
 import React, { useState, useEffect } from 'react';
-import { Users, CheckSquare, Plus, Trash2, Edit, XCircle, Bell, CheckCircle } from 'lucide-react';
+import { Users, CheckSquare, Plus, Trash2, Edit, XCircle, Bell, CheckCircle, AlertTriangle, RefreshCw } from 'lucide-react';
 import { Worker, WorkerTask, WorkerAsset } from '../types';
 import { Folder, Upload } from 'lucide-react';
 import { getWorkers, saveWorker, deleteWorker, getTasks, saveTask, deleteTask, getAssets, saveAsset, deleteAsset } from '../services/workerService';
+import { getReadableSupabaseError } from '../services/supabase';
 
 const ManageWorkers: React.FC = () => {
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [tasks, setTasks] = useState<WorkerTask[]>([]);
   const [activeTab, setActiveTab] = useState<'workers' | 'tasks' | 'assets'>('workers');
   const [assets, setAssets] = useState<WorkerAsset[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedWorkerForAsset, setSelectedWorkerForAsset] = useState<string>('');
   const [assetFile, setAssetFile] = useState<File | null>(null);
 
@@ -51,12 +53,21 @@ const ManageWorkers: React.FC = () => {
   });
 
   const loadData = async () => {
-    const w = await getWorkers();
-    const t = await getTasks();
-    const a = await getAssets();
-    setWorkers(w);
-    setTasks(t);
-    setAssets(a);
+    setLoadError(null);
+    try {
+      const [w, t, a] = await Promise.all([
+        getWorkers(),
+        getTasks(),
+        getAssets()
+      ]);
+      setWorkers(w);
+      setTasks(t);
+      setAssets(a);
+    } catch (error) {
+      const readableError = getReadableSupabaseError(error, 'Failed to load worker data.');
+      console.warn('Could not load worker data:', readableError);
+      setLoadError(readableError);
+    }
   };
   useEffect(() => {
     loadData();
@@ -374,6 +385,21 @@ const ManageWorkers: React.FC = () => {
       </div>
 
       <div className="p-6">
+        {loadError && (
+          <div className="mb-6 p-4 bg-red-50 border-l-4 border-red-600 rounded-r-lg flex items-start gap-3">
+            <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={18} />
+            <div>
+              <p className="text-red-700 text-sm">{loadError}</p>
+              <button
+                type="button"
+                onClick={loadData}
+                className="mt-2 text-xs font-bold text-red-700 hover:text-red-900 underline inline-flex items-center gap-1"
+              >
+                <RefreshCw size={12} /> Retry
+              </button>
+            </div>
+          </div>
+        )}
         {activeTab === 'workers' && (
           <div>
             <div className="flex justify-between items-center mb-6">

@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { supabase, assertSupabaseClient } from './supabase';
 import { Article, BreakingNews, SiteSettings, TrendingKeyword } from '../types';
 
 /**
@@ -7,10 +7,11 @@ import { Article, BreakingNews, SiteSettings, TrendingKeyword } from '../types';
  * @param limit Number of articles per page
  */
 export const getArticles = async (page: number = 1, limit: number = 10): Promise<{ data: Article[], count: number }> => {
+  const client = assertSupabaseClient();
   const from = (page - 1) * limit;
   const to = from + limit - 1;
 
-  const { data, error, count } = await supabase
+  const { data, error, count } = await client
     .from('articles')
     .select('*', { count: 'exact' })
     .order('published_at', { ascending: false })
@@ -47,7 +48,8 @@ export const parseArticleMeta = (article: Article): Article => {
  * @param slug The unique slug of the article
  */
 export const getArticleBySlug = async (slug: string): Promise<Article | null> => {
-  const { data, error } = await supabase
+  const client = assertSupabaseClient();
+  const { data, error } = await client
     .from('articles')
     .select('*')
     .eq('slug', slug)
@@ -217,7 +219,8 @@ export const sortArticlesByDate = (articles: Article[]): Article[] => {
 // --- Settings & Breaking News ---
 
 export const getBreakingNews = async (): Promise<BreakingNews[]> => {
-  const { data, error } = await supabase
+  const client = assertSupabaseClient();
+  const { data, error } = await client
     .from('breaking_news')
     .select('*')
     .limit(20);
@@ -289,7 +292,8 @@ export const deleteBreakingNews = async (id: string): Promise<void> => {
 };
 
 export const getTrendingKeywords = async (): Promise<TrendingKeyword[]> => {
-  const { data, error } = await supabase
+  const client = assertSupabaseClient();
+  const { data, error } = await client
     .from('trending_keywords')
     .select('*')
     .order('created_at', { ascending: false });
@@ -311,7 +315,8 @@ export const saveTrendingKeywords = async (keywords: TrendingKeyword[]) => {
 };
 
 export const getSiteSettings = async (): Promise<SiteSettings | null> => {
-  const { data, error } = await supabase
+  const client = assertSupabaseClient();
+  const { data, error } = await client
     .from('site_settings')
     .select('*')
     .single();

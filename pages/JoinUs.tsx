@@ -19,15 +19,17 @@ import {
   PlayCircle,
   Trophy,
   Star,
-  Loader2
+  Loader2,
+  AlertTriangle
 } from 'lucide-react';
 import { Helmet } from 'react-helmet-async';
-import { supabase, uploadImage } from '../services/supabase';
+import { assertSupabaseClient, uploadImage, getReadableSupabaseError } from '../services/supabase';
 import { Category } from '../types';
 
 const JoinUs = () => {
   const [formStep, setFormStep] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [idCardFile, setIdCardFile] = useState<File | null>(null);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [formData, setFormData] = useState({
@@ -64,7 +66,9 @@ const JoinUs = () => {
     }
 
     setIsSubmitting(true);
+    setSubmitError(null);
     try {
+      const client = assertSupabaseClient();
       const idCardUrl = await uploadImage(idCardFile);
       const photoUrl = await uploadImage(photoFile);
 
@@ -74,7 +78,7 @@ const JoinUs = () => {
         photoUrl
       };
 
-      const { error } = await supabase.from('articles').insert({
+      const { error } = await client.from('articles').insert({
         title: `Job Application - ${formData.fullName}`,
         slug: `job-app-${Date.now()}`,
         summary: `Job application from ${formData.fullName} in ${formData.district}`,
@@ -95,8 +99,9 @@ const JoinUs = () => {
       setIdCardFile(null);
       setPhotoFile(null);
     } catch (err: any) {
-      console.error(err);
-      alert('Failed to submit application: ' + err.message);
+      const readableError = getReadableSupabaseError(err, 'Failed to submit application. Please try again.');
+      console.warn('Could not submit application:', readableError);
+      setSubmitError(readableError);
     } finally {
       setIsSubmitting(false);
     }
@@ -479,6 +484,12 @@ const JoinUs = () => {
               </div>
 
               <form onSubmit={handleSubmit}>
+                {submitError && (
+                  <div className="mb-6 p-4 bg-red-50 border-l-4 border-red-600 rounded-r-xl flex items-start gap-3">
+                    <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={18} />
+                    <p className="text-sm text-red-700">{submitError}</p>
+                  </div>
+                )}
                 {formStep === 1 && (
                   <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}>
                     <h3 className="text-xl font-bold text-slate-900 mb-6">Personal Details</h3>

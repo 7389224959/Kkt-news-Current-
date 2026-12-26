@@ -22,8 +22,9 @@ const getEnv = (key: string) => {
   return undefined;
 };
 
-const supabaseUrl = getEnv('VITE_SUPABASE_URL') || getEnv('SUPABASE_URL');
-const supabaseKey = getEnv('VITE_SUPABASE_ANON_KEY') || getEnv('SUPABASE_ANON_KEY');
+const rawSupabaseUrl = (getEnv('VITE_SUPABASE_URL') || getEnv('SUPABASE_URL') || '').trim();
+const supabaseUrl = rawSupabaseUrl.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+const supabaseKey = (getEnv('VITE_SUPABASE_ANON_KEY') || getEnv('SUPABASE_ANON_KEY') || '').trim();
 
 if (!supabaseUrl || !supabaseKey || !supabaseUrl.startsWith('http')) {
   console.error('Supabase URL and Anon Key are required and URL must be valid. Please check your environment variables.');
@@ -37,6 +38,47 @@ try {
 } catch(e) {
   console.error('Failed to initialize Supabase client:', e);
 }
+
+export const SUPABASE_NOT_CONFIGURED_MESSAGE =
+  'Supabase is not configured. Please update VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Settings > Secrets.';
+
+export const SUPABASE_UNREACHABLE_MESSAGE =
+  'Unable to reach the Supabase database. Please verify your Supabase project is active and VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY are configured correctly in Settings > Secrets.';
+
+export const isSupabaseConnectionError = (error: unknown): boolean => {
+  const message =
+    typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message?: unknown }).message ?? '')
+      : String(error ?? '');
+  return /failed to fetch|networkerror|enotfound|load failed|supabase is not configured|client is not initialized/i.test(
+    message
+  );
+};
+
+export const getReadableSupabaseError = (
+  error: unknown,
+  fallback: string = 'Failed to load data from the database.'
+): string => {
+  const message =
+    typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message?: unknown }).message ?? '').trim()
+      : String(error ?? '').trim();
+
+  if (/supabase is not configured|client is not initialized/i.test(message)) {
+    return SUPABASE_NOT_CONFIGURED_MESSAGE;
+  }
+  if (/failed to fetch|networkerror|enotfound|load failed/i.test(message)) {
+    return SUPABASE_UNREACHABLE_MESSAGE;
+  }
+  return message || fallback;
+};
+
+export const assertSupabaseClient = () => {
+  if (!supabase) {
+    throw new Error(SUPABASE_NOT_CONFIGURED_MESSAGE);
+  }
+  return supabase;
+};
 
 /**
  * Uploads an image to Supabase Storage and returns the public URL.

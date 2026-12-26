@@ -3,10 +3,11 @@ import { useParams, Link } from 'react-router-dom';
 import { Helmet } from 'react-helmet-async';
 import { useApp } from '../context/AppContext';
 import { Article } from '../types';
-import { Clock, User, Share2, MessageSquare, Heart, Globe, ChevronRight, Bookmark, ArrowLeft } from 'lucide-react';
+import { Clock, User, Share2, MessageSquare, Heart, Globe, ChevronRight, Bookmark, ArrowLeft, AlertTriangle, RefreshCw } from 'lucide-react';
 import NewsImage from '../components/NewsImage';
 import { calculateDynamicLikes, formatLikes, getCategoryLabel } from '../newsUtils';
 import { getArticleBySlug } from '../services/articleService';
+import { getReadableSupabaseError } from '../services/supabase';
 import Markdown from 'react-markdown';
 
 const ArticleDetail: React.FC = () => {
@@ -15,6 +16,8 @@ const ArticleDetail: React.FC = () => {
   const [article, setArticle] = useState<Article | undefined>(undefined);
   const [relatedArticles, setRelatedArticles] = useState<Article[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
 
   const [liked, setLiked] = useState(false);
   const [showComments, setShowComments] = useState(false);
@@ -27,11 +30,21 @@ const ArticleDetail: React.FC = () => {
       if (!slug) return;
       
       setIsLoading(true);
+      setLoadError(null);
       
       let found = articles.find(a => a.slug === slug || a.id === slug);
       
       if (!found) {
-        found = await getArticleBySlug(slug) || undefined;
+        try {
+          found = await getArticleBySlug(slug) || undefined;
+        } catch (error) {
+          const readableError = getReadableSupabaseError(error, 'Failed to load this article.');
+          console.warn('Could not load article:', readableError);
+          setLoadError(readableError);
+          setArticle(undefined);
+          setIsLoading(false);
+          return;
+        }
       }
       
       if (found) {
@@ -64,7 +77,7 @@ const ArticleDetail: React.FC = () => {
     if (!isAppLoading) {
       loadData();
     }
-  }, [slug, articles, isAppLoading]);
+  }, [slug, articles, isAppLoading, retryCount]);
 
   const triggerToast = (message: string) => {
     setShowToast({ show: true, message });
@@ -140,6 +153,30 @@ const ArticleDetail: React.FC = () => {
       <div className="min-h-screen flex flex-col items-center justify-center bg-white">
         <div className="w-12 h-12 border-4 border-bhaskar-orange/20 border-t-bhaskar-orange rounded-full animate-spin mb-4"></div>
         <p className="text-bhaskar-dark font-bold animate-pulse">खबर लोड हो रही है...</p>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen flex items-center justify-center flex-col gap-6 bg-white px-4 text-center">
+        <div className="bg-red-50 p-6 rounded-full">
+          <AlertTriangle size={56} className="text-red-500" />
+        </div>
+        <h2 className="text-3xl font-black text-bhaskar-dark">डेटाबेस से कनेक्ट नहीं हो पा रहा है</h2>
+        <p className="text-gray-500 max-w-md">{loadError}</p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => setRetryCount(c => c + 1)}
+            className="bg-bhaskar-orange text-white px-8 py-3 rounded-sm font-bold hover:bg-bhaskar-orange/90 transition-all flex items-center gap-2"
+          >
+            <RefreshCw size={18} /> पुनः प्रयास करें
+          </button>
+          <Link to="/" className="bg-gray-100 text-bhaskar-dark px-8 py-3 rounded-sm font-bold hover:bg-gray-200 transition-all flex items-center gap-2">
+            <ArrowLeft size={20} /> होम पेज पर जाएं
+          </Link>
+        </div>
       </div>
     );
   }

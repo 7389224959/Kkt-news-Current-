@@ -19,7 +19,7 @@ import {
   getTrendingKeywords,
   deleteOldArticles
 } from '../services/articleService';
-import { uploadImage } from '../services/supabase';
+import { uploadImage, getReadableSupabaseError } from '../services/supabase';
 import { draftNewsReport, getStockImageUrl, generateAiImage, mapCategory, fetchTrendingKeywords, generateViralPost, generateViralImage } from '../services/geminiService';
 import { postToFacebook } from '../services/facebookService';
 import { compressImage, overlayTextOnImage } from '../src/utils/imageUtils';
@@ -182,7 +182,7 @@ const Admin: React.FC = () => {
   const [newDailyNewsRssLink, setNewDailyNewsRssLink] = useState('');
   const [dailyNewsModel, setDailyNewsModel] = useState<'gemini' | 'openrouter'>('gemini');
   const [dailyNewsImageStrategy, setDailyNewsImageStrategy] = useState<'auto' | 'manual'>('auto');
-  const [dailyNewsImageGenModel, setDailyNewsImageGenModel] = useState<'gemini' | 'cloudflare'>('gemini');
+  const [dailyNewsImageGenModel, setDailyNewsImageGenModel] = useState<'gemini' | 'cloudflare'>('cloudflare');
 
   // --- Reel Generation State ---
   const [showReelModal, setShowReelModal] = useState(false);
@@ -319,8 +319,9 @@ const Admin: React.FC = () => {
       // Also refresh the global app context so the home page updates
       refreshGlobalData();
     } catch (error) {
-      console.error('Error refreshing admin data:', error);
-      setGlobalError('Failed to load data. Please check your connection.');
+      const readableError = getReadableSupabaseError(error, 'Failed to load data. Please check your connection.');
+      console.warn('Could not refresh admin data:', readableError);
+      setGlobalError(readableError);
     } finally {
       setIsLoading(false);
     }
@@ -340,18 +341,25 @@ const Admin: React.FC = () => {
     } else {
       // Worker Login
       import('../services/workerService').then(async ({ getWorkers }) => {
-        const workers = await getWorkers();
-        let validWorker = false;
-        const match = workers.find((w: any) => w.id === workerId.trim() && w.password === workerPassword);
-        if (match) validWorker = true;
-        
-        if (validWorker) {
-          setIsAuthenticated(true);
-          sessionStorage.setItem('kkt_admin_logged_in', 'true');
-          sessionStorage.setItem('kkt_worker_id', workerId);
-          refreshData();
-        } else {
-          alert("Invalid Worker ID or Password");
+        try {
+          const workers = await getWorkers();
+          let validWorker = false;
+          const match = workers.find((w: any) => w.id === workerId.trim() && w.password === workerPassword);
+          if (match) validWorker = true;
+          
+          if (validWorker) {
+            setIsAuthenticated(true);
+            sessionStorage.setItem('kkt_admin_logged_in', 'true');
+            sessionStorage.setItem('kkt_worker_id', workerId);
+            refreshData();
+          } else {
+            alert("Invalid Worker ID or Password");
+          }
+        } catch (err) {
+          const readableError = getReadableSupabaseError(err, 'Unable to verify worker credentials.');
+          console.warn('Worker login failed:', readableError);
+          setGlobalError(readableError);
+          alert(readableError);
         }
       });
     }
@@ -1342,7 +1350,8 @@ const Admin: React.FC = () => {
          } catch(e) {}
       }
       
-      if (latestArticle.sourceUrl || latestArticle.source) {
+      let existingUniqueCount = new Set(initialVisuals.filter(Boolean)).size;
+      if (existingUniqueCount < 2 && (latestArticle.sourceUrl || latestArticle.source)) {
         try {
           const extractRes = await fetch(`/api/extract-article?url=${encodeURIComponent((latestArticle.sourceUrl || latestArticle.source || ''))}`);
           if (extractRes.ok) {
@@ -1352,7 +1361,7 @@ const Admin: React.FC = () => {
             }
           }
         } catch(e) {
-          console.error("Failed to extract additional images for reel", e);
+          console.warn("Failed to extract additional images for reel", e);
         }
       }
       
@@ -1374,7 +1383,7 @@ const Admin: React.FC = () => {
                if (url) uniqueVisuals.push(url);
             }
          } catch(e) {
-            console.error("AI image gen failed on frontend", e);
+            console.warn("AI image gen failed on frontend", e);
          }
       }
 
@@ -3390,8 +3399,8 @@ const Admin: React.FC = () => {
                       onChange={(e) => setDailyNewsImageGenModel(e.target.value as 'gemini' | 'cloudflare')}
                       disabled={isFetchingDailyNews}
                     >
-                      <option value="gemini">Gemini API</option>
-                      <option value="cloudflare">Cloudflare Workers AI (Stable Diffusion)</option>
+                      <option value="cloudflare">Cloudflare Workers AI (Default / Fallback)</option>
+                      <option value="gemini">Gemini API (Billing-enabled key)</option>
                     </select>
                   </>
                 )}

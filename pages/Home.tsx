@@ -15,7 +15,7 @@ import { getCategoryLabel } from '../newsUtils';
 
 const Home: React.FC = () => {
   const { category } = useParams<{ category?: string }>();
-  const { articles, isLoading, currentPage, totalPages, loadMoreArticles } = useApp();
+  const { articles, isLoading, dataError, currentPage, totalPages, loadMoreArticles, refreshData } = useApp();
 
   if (isLoading) return (
     <div className="p-8 text-center min-h-screen flex flex-col items-center justify-center bg-white">
@@ -35,9 +35,24 @@ const Home: React.FC = () => {
   if (articles.length === 0) return (
     <div className="p-8 text-center min-h-screen flex flex-col items-center justify-center bg-white">
       <Newspaper size={64} className="text-gray-200 mb-6" />
-      <h2 className="text-2xl font-bold text-bhaskar-dark mb-4">अभी कोई खबर उपलब्ध नहीं है।</h2>
-      <p className="text-gray-500 mb-8 max-w-md">हम जल्द ही आपके लिए ताजा खबरें लेकर आएंगे। कृपया बाद में फिर से देखें।</p>
-      <Link to="/admin" className="bg-bhaskar-dark text-white px-8 py-3 rounded-full font-bold hover:bg-bhaskar-orange transition-all shadow-lg shadow-bhaskar-orange/10">एडमिन पैनल पर जाएं</Link>
+      <h2 className="text-2xl font-bold text-bhaskar-dark mb-4">
+        {dataError ? 'डेटाबेस से कनेक्ट नहीं हो पा रहा है।' : 'अभी कोई खबर उपलब्ध नहीं है।'}
+      </h2>
+      <p className="text-gray-500 mb-8 max-w-md">
+        {dataError || 'हम जल्द ही आपके लिए ताजा खबरें लेकर आएंगे। कृपया बाद में फिर से देखें।'}
+      </p>
+      <div className="flex flex-wrap items-center justify-center gap-3">
+        {dataError && (
+          <button
+            type="button"
+            onClick={() => refreshData()}
+            className="bg-bhaskar-orange text-white px-8 py-3 rounded-full font-bold hover:opacity-90 transition-all shadow-lg shadow-bhaskar-orange/10"
+          >
+            पुनः प्रयास करें
+          </button>
+        )}
+        <Link to="/admin" className="bg-bhaskar-dark text-white px-8 py-3 rounded-full font-bold hover:bg-bhaskar-orange transition-all shadow-lg shadow-bhaskar-orange/10">एडमिन पैनल पर जाएं</Link>
+      </div>
     </div>
   );
 

@@ -1,151 +1,183 @@
-import { GoogleGenAI, Type } from "@google/genai";
-import { OpenRouter } from "@openrouter/sdk";
 import { Article, Category, ViralPost } from "../types";
 import { generateSlug } from "../newsUtils";
 import { supabase } from "./supabase";
 import { jsonrepair } from "jsonrepair";
 
-export const getAiClient = () => {
-  let k1, k2, k3, k4, k5;
-  // Try to read from Vite env
-  try {
-    k1 =
-      (import.meta as any).env.VITE_GEMINI_API_KEY ||
-      (import.meta as any).env.GEMINI_API_KEY;
-  } catch (e) {}
-  try {
-    k2 =
-      (import.meta as any).env.VITE_GEMINI_API_KEY_2 ||
-      (import.meta as any).env.GEMINI_API_KEY_2;
-  } catch (e) {}
-  try {
-    k3 =
-      (import.meta as any).env.VITE_GEMINI_API_KEY_3 ||
-      (import.meta as any).env.GEMINI_API_KEY_3;
-  } catch (e) {}
-  try {
-    k4 =
-      (import.meta as any).env.VITE_GEMINI_API_KEY_4 ||
-      (import.meta as any).env.GEMINI_API_KEY_4;
-  } catch (e) {}
-  try {
-    k5 =
-      (import.meta as any).env.VITE_GEMINI_API_KEY_5 ||
-      (import.meta as any).env.GEMINI_API_KEY_5;
-  } catch (e) {}
+const Type = {
+  OBJECT: "OBJECT",
+  ARRAY: "ARRAY",
+  STRING: "STRING",
+} as const;
 
-  // Try to read from process.env (Node / Vite define)
-  try {
-    if (!k1) k1 = process.env.GEMINI_API_KEY;
-  } catch (e) {}
-  try {
-    if (!k2) k2 = process.env.GEMINI_API_KEY_2;
-  } catch (e) {}
-  try {
-    if (!k3) k3 = process.env.GEMINI_API_KEY_3;
-  } catch (e) {}
-  try {
-    if (!k4) k4 = process.env.GEMINI_API_KEY_4;
-  } catch (e) {}
-  try {
-    if (!k5) k5 = process.env.GEMINI_API_KEY_5;
-  } catch (e) {}
+let geminiImagePermissionDenied = false;
+let isDailyNewsFetchInProgress = false;
 
-  const keys = [k1, k2, k3, k4, k5]
-    .filter((key) => !!key && !String(key).includes("your_api") && key !== "undefined")
-    .map((key) => String(key).trim());
+const isPermissionDeniedError = (err: any): boolean => {
+  const status = err?.status;
+  const msg = String(err?.message || err || "");
+  return (
+    status === 403 ||
+    /PERMISSION_DENIED|ACCESS_DENIED|Permission denied on the service/i.test(msg)
+  );
+};
 
-  if (keys.length === 0) {
-    console.warn("API Keys are missing. Please ensure GEMINI_API_KEY is set.");
-    return null;
+const isValidHttpImageUrl = (raw?: string | null): boolean => {
+  if (!raw || typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "none") return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
   }
+};
 
-  const baseClient = new GoogleGenAI({ apiKey: keys[0] as string });
+const isVideoMediaUrl = (url: string): boolean => {
+  return /\.(?:mp4|webm|mov|m3u8)(?:$|[?#])/i.test(url);
+};
 
-  baseClient.models.generateContent = async (config: any) => {
-    let lastError;
-    const maxRetries = 3;
+const normalizeImageKey = (imgUrl: string): string => {
+  try {
+    const u = new URL(imgUrl);
+    return `${u.hostname.replace(/^www\./, "").toLowerCase()}${u.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return imgUrl.split("?")[0].trim().toLowerCase();
+  }
+};
 
-    for (let retry = 0; retry < maxRetries; retry++) {
-      for (let i = 0; i < keys.length; i++) {
+const normalizeCanonicalUrl = (rawUrl?: string | null): string => {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const u = new URL(trimmed);
+    const host = u.hostname.replace(/^www\./i, "").toLowerCase();
+    const path = u.pathname
+      .replace(/\/amp\/?$/i, "")
+      .replace(/\/+$/, "")
+      .toLowerCase();
+    return `${host}${path}`;
+  } catch {
+    return trimmed
+      .replace(/^https?:\/\//i, "")
+      .replace(/^www\./i, "")
+      .split("#")[0]
+      .split("?")[0]
+      .replace(/\/amp\/?$/i, "")
+      .replace(/\/+$/, "")
+      .trim()
+      .toLowerCase();
+  }
+};
+
+const normalizeTitleKey = (title?: string | null): string => {
+  if (!title || typeof title !== "string") return "";
+  return title
+    .toLowerCase()
+    .replace(/[^\u0900-\u097Fa-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+};
+
+const isTitleSimilar = (titleA: string, titleB: string): boolean => {
+  const normA = normalizeTitleKey(titleA);
+  const normB = normalizeTitleKey(titleB);
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  if (
+    normA.length >= 28 &&
+    normB.length >= 28 &&
+    (normA.includes(normB) || normB.includes(normA))
+  ) {
+    return true;
+  }
+  const tokensA = new Set(normA.split(" ").filter((t) => t.length >= 2));
+  const tokensB = new Set(normB.split(" ").filter((t) => t.length >= 2));
+  if (tokensA.size < 4 || tokensB.size < 4) return false;
+  let overlap = 0;
+  tokensA.forEach((tok) => {
+    if (tokensB.has(tok)) overlap++;
+  });
+  const union = tokensA.size + tokensB.size - overlap;
+  return union > 0 && overlap / union >= 0.72;
+};
+
+const mergeUniqueImages = (urls: Array<string | null | undefined>, max = 6): string[] => {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of urls) {
+    if (!raw || !isValidHttpImageUrl(raw)) continue;
+    const trimmed = raw.trim();
+    const key = normalizeImageKey(trimmed);
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(trimmed);
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+};
+
+const fetchWithTimeout = async (
+  input: string,
+  init: RequestInit | undefined,
+  timeoutMs: number,
+): Promise<Response> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const getApiBaseUrl = () => {
+  if (typeof window !== "undefined") return "";
+  if (typeof process !== "undefined") {
+    if (process.env.VITE_SITE_URL) return process.env.VITE_SITE_URL.replace(/\/$/, "");
+    return `http://localhost:${process.env.PORT || 3000}`;
+  }
+  return "http://localhost:3000";
+};
+
+export const getAiClient = () => {
+  return {
+    models: {
+      generateContent: async (payload: {
+        model: string;
+        contents: any;
+        config?: Record<string, any>;
+      }) => {
+        const res = await fetch(`${getApiBaseUrl()}/api/gemini`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+
+        let data: any = null;
         try {
-          const client = new GoogleGenAI({ apiKey: keys[i] as string });
-          return await client.models.generateContent(config);
-        } catch (error: any) {
-          lastError = error;
-          const status = error?.status || error?.response?.status;
-          const msg =
-            typeof error?.message === "string"
-              ? error.message
-              : JSON.stringify(error?.message || "");
-          const stringifiedError = JSON.stringify(error);
-
-          const isQuotaError =
-            status === 429 ||
-            msg.includes("429") ||
-            Math.floor(status) === 429 ||
-            msg.toLowerCase().includes("quota") ||
-            msg.toLowerCase().includes("exhausted") ||
-            msg.includes("RATE_LIMIT_EXCEEDED") ||
-            stringifiedError.includes("429") ||
-            stringifiedError.toLowerCase().includes("quota") ||
-            stringifiedError.toLowerCase().includes("exhausted");
-
-          const isTempError =
-            status >= 500 ||
-            msg.includes("Internal error") ||
-            msg.toLowerCase().includes("internal") ||
-            msg.includes("500") ||
-            msg.includes("503") ||
-            stringifiedError.includes("500") ||
-            stringifiedError.includes("503");
-
-          if (isQuotaError) {
-            if (i < keys.length - 1) {
-              console.warn(
-                `[Gemini API Key ${i + 1}] Quota exceeded or rate limited. Falling back to key ${i + 2}.`,
-              );
-              continue;
-            }
-          } else if (isTempError) {
-            console.warn(
-              `[Gemini API Key ${i + 1}] Temporary error encountered (${status || "unknown"}). Triggering retry...`,
-            );
-            break; // Break inner keys loop to trigger outer delay + retry
-          } else {
-            // Non-retryable error (e.g. 400 Bad Request, Authentication failed, etc.)
-            throw error;
-          }
+          data = await res.json();
+        } catch {
+          // Handled below if !res.ok
         }
-      }
 
-      if (retry < maxRetries - 1) {
-        const delayMs = 1500; // Fast retry instead of huge exponential backoff to prevent hanging
-        console.log(
-          `Retrying API call after ${delayMs}ms due to temporary error or quota... (Attempt ${retry + 2}/${maxRetries})`,
-        );
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
-    }
+        if (!res.ok) {
+          const message =
+            data?.error || `Gemini server request failed with status ${res.status}`;
+          const err: any = new Error(message);
+          err.status = res.status;
+          throw err;
+        }
 
-    const finalMsg =
-      typeof lastError?.message === "string"
-        ? lastError.message
-        : JSON.stringify(lastError?.message || "");
-    if (
-      finalMsg.toLowerCase().includes("quota") ||
-      finalMsg.includes("429") ||
-      finalMsg.toLowerCase().includes("exhausted")
-    ) {
-      throw new Error(
-        `Quota limit reached across ${keys.length} API key(s) after retries. Please add more keys. Original Error: ${finalMsg}`,
-      );
-    }
-
-    throw lastError;
+        return {
+          text: typeof data?.text === "string" ? data.text : "",
+          candidates: Array.isArray(data?.candidates) ? data.candidates : [],
+        };
+      },
+    },
   };
-
-  return baseClient;
 };
 
 /**
@@ -376,6 +408,11 @@ export const generateAiImage = async (
   specificInstructions?: string,
   referenceImageBase64?: string,
 ): Promise<string> => {
+  if (geminiImagePermissionDenied) {
+    const err: any = new Error("Gemini image generation unavailable (permission denied earlier in session).");
+    err.status = 403;
+    throw err;
+  }
   const ai = getAiClient();
   if (!ai) throw new Error("API Key missing");
 
@@ -447,7 +484,14 @@ IMPORTANT: If a reference image is provided, you MUST match the face of the pers
 
     throw new Error("No image data in response");
   } catch (error) {
-    console.error("AI Image Generation Error:", error);
+    if (isPermissionDeniedError(error)) {
+      geminiImagePermissionDenied = true;
+      console.warn(
+        "Gemini image model returned 403 PERMISSION_DENIED; switching to Cloudflare fallback for this session.",
+      );
+    } else {
+      console.warn("AI Image Generation Error:", error);
+    }
     throw error;
   }
 };
@@ -890,8 +934,13 @@ export const fetchDailyNews = async (
   rssSources: { url: string; category: string }[],
   aiModel: "gemini" | "openrouter" = "gemini",
   imageStrategy: "auto" | "manual" = "auto",
-  imageGenModel: "gemini" | "cloudflare" = "gemini",
+  imageGenModel: "gemini" | "cloudflare" = "cloudflare",
 ): Promise<Article[]> => {
+  if (isDailyNewsFetchInProgress) {
+    console.warn("Daily news fetch already in progress; skipping overlapping run to prevent duplicate articles.");
+    return [];
+  }
+
   const ai = getAiClient();
   if (aiModel === "gemini" && !ai) throw new Error("API Key missing");
 
@@ -899,92 +948,122 @@ export const fetchDailyNews = async (
     throw new Error("No RSS URLs provided for daily news fetch.");
   }
 
-  // Fetch existing articles to avoid duplicates
-  let existingSourceUrls: string[] = [];
+  isDailyNewsFetchInProgress = true;
+  try {
+  // Fetch wider history window to prevent republishing older articles within the 48h RSS window
+  const existingUrlSet = new Set<string>();
   let existingTitles: string[] = [];
   try {
-    const { data: recentArticles } = await getArticles(1, 30);
-    existingSourceUrls = recentArticles
-      .map((a) => a.sourceUrl || a.source)
-      .filter(Boolean) as string[];
-    existingTitles = recentArticles.map((a) => a.title);
+    const { data: recentArticles } = await getArticles(1, 150);
+    for (const art of recentArticles) {
+      const canonSourceUrl = normalizeCanonicalUrl(art.sourceUrl);
+      const canonSource = normalizeCanonicalUrl(art.source);
+      if (canonSourceUrl) existingUrlSet.add(canonSourceUrl);
+      if (canonSource) existingUrlSet.add(canonSource);
+    }
+    existingTitles = recentArticles.map((a) => a.title).filter(Boolean);
   } catch (e) {
     console.warn("Failed to fetch existing articles for deduplication:", e);
   }
 
   const now = new Date();
-  const today = now.toLocaleDateString("en-IN", {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-  const currentTime = now.toLocaleTimeString("en-IN", { hour12: false });
 
-  // Shuffle rssSources to pick random category/source instead of always the first one
+  // Shuffle rssSources to pick diverse categories/sources
   const shuffledSources = [...rssSources].sort(() => 0.5 - Math.random());
 
-  const cleanUrl = (url: string) => {
-    try {
-      const u = new URL(url);
-      return u.origin + u.pathname;
-    } catch {
-      return url.split("?")[0].trim().toLowerCase();
-    }
-  };
-  const normalizedExistingUrls = existingSourceUrls.map(cleanUrl);
-
-  const candidateItems = [];
-
-  // Gather candidates, spreading across sources for variety
-  for (const source of shuffledSources) {
-    let sourceCandidates = 0;
-    try {
-      const res = await fetch(
+  // Fetch all RSS feeds in parallel with a 5s timeout per feed
+  const rssResults = await Promise.allSettled(
+    shuffledSources.map(async (source) => {
+      const res = await fetchWithTimeout(
         `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(source.url)}&api_key=`,
+        undefined,
+        5000,
       );
-      if (!res.ok) continue;
+      if (!res.ok) return { source, items: [] as any[] };
       const data = await res.json();
-      const items = data.items || [];
+      return { source, items: Array.isArray(data?.items) ? data.items : [] };
+    }),
+  );
 
-      for (const item of items) {
-        const itemUrl = cleanUrl(item.link);
-        const isDuplicateUrl = normalizedExistingUrls.includes(itemUrl);
+  // Deduplicate strictly across existing DB records AND across RSS feeds in this same run
+  const seenCandidateUrls = new Set<string>();
+  const seenCandidateTitles: string[] = [];
+  const perSourceBuckets: any[][] = [];
 
-        let hoursDiff = 0;
-        if (item.pubDate) {
-          const pubDate = new Date(item.pubDate.replace(/-/g, "/"));
-          if (!isNaN(pubDate.getTime())) {
-            hoursDiff = (now.getTime() - pubDate.getTime()) / (1000 * 60 * 60);
-          }
-        }
+  for (const result of rssResults) {
+    if (result.status !== "fulfilled") {
+      console.warn("RSS feed fetch failed:", result.reason);
+      continue;
+    }
+    const { source, items } = result.value;
+    const bucket: any[] = [];
 
-        // If not explicitly a URL duplicate, and within 48 hours, add as candidate
-        // We relax the hours condition slightly so AI has candidates to choose from
-        if (!isDuplicateUrl && hoursDiff <= 48) {
-          const videoUrl = (item.enclosure && item.enclosure.type && item.enclosure.type.startsWith('video/') && item.enclosure.link) ? item.enclosure.link : "";
-          candidateItems.push({
-            category: source.category,
-            title: item.title,
-            link: item.link,
-            pubDate: item.pubDate,
-            description: item.description,
-            image:
-              item.thumbnail || (item.enclosure && item.enclosure.link) || "",
-            video: videoUrl
-          });
-          sourceCandidates++;
-        }
+    for (const item of items) {
+      if (!item?.link || !item?.title) continue;
+      const canonUrl = normalizeCanonicalUrl(item.link);
+      if (!canonUrl) continue;
 
-        // Take up to 3 candidates per source so we check multiple sources
-        if (sourceCandidates >= 3) break;
+      if (existingUrlSet.has(canonUrl) || seenCandidateUrls.has(canonUrl)) {
+        continue;
       }
-    } catch (e) {
-      console.error(`Failed to fetch RSS for ${source.url}:`, e);
+
+      if (
+        existingTitles.some((t) => isTitleSimilar(item.title, t)) ||
+        seenCandidateTitles.some((t) => isTitleSimilar(item.title, t))
+      ) {
+        continue;
+      }
+
+      let hoursDiff = 0;
+      if (item.pubDate) {
+        const pubDate = new Date(String(item.pubDate).replace(/-/g, "/"));
+        if (!isNaN(pubDate.getTime())) {
+          hoursDiff = (now.getTime() - pubDate.getTime()) / (1000 * 60 * 60);
+        }
+      }
+
+      if (hoursDiff <= 48) {
+        const isVideoEnclosure =
+          item.enclosure &&
+          item.enclosure.type &&
+          String(item.enclosure.type).startsWith("video/") &&
+          item.enclosure.link;
+        const videoUrl = isVideoEnclosure ? String(item.enclosure.link) : "";
+        const rssImageUrl =
+          item.thumbnail ||
+          (!isVideoEnclosure && item.enclosure && item.enclosure.link
+            ? String(item.enclosure.link)
+            : "");
+
+        seenCandidateUrls.add(canonUrl);
+        seenCandidateTitles.push(item.title);
+        bucket.push({
+          category: source.category,
+          title: item.title,
+          link: item.link,
+          pubDate: item.pubDate,
+          description: item.description,
+          image: isValidHttpImageUrl(rssImageUrl) ? rssImageUrl.trim() : "",
+          video: videoUrl,
+        });
+      }
+
+      if (bucket.length >= 3) break;
     }
 
-    if (candidateItems.length >= 15) {
-      break;
+    if (bucket.length > 0) {
+      perSourceBuckets.push(bucket);
+    }
+  }
+
+  // Round-robin pick up to 12 balanced candidates across sources
+  const MAX_CANDIDATES = 12;
+  const candidateItems: any[] = [];
+  for (let round = 0; round < 3 && candidateItems.length < MAX_CANDIDATES; round++) {
+    for (const bucket of perSourceBuckets) {
+      if (bucket[round] && candidateItems.length < MAX_CANDIDATES) {
+        candidateItems.push(bucket[round]);
+      }
     }
   }
 
@@ -994,48 +1073,79 @@ export const fetchDailyNews = async (
     );
   }
 
-  const extractedArticlesData = [];
-  for (const item of candidateItems) {
-    let fullText = "";
-    let sourceImageUrl = item.image || "";
-    let additionalImages: string[] = [];
-    if (item.video) {
-      additionalImages.push(item.video);
-    }
-    try {
-      const extractRes = await fetch(
-        `/api/extract-article?url=${encodeURIComponent(item.link)}`,
-      );
-      if (extractRes.ok) {
-        const extractData = await extractRes.json();
-        fullText = extractData.content;
-        if (extractData.image) {
-          sourceImageUrl = extractData.image;
-        }
-        if (extractData.images && Array.isArray(extractData.images)) {
-          additionalImages = extractData.images;
-        }
-        if (extractData.video) {
-          // Put video at the beginning so it's the primary visual
-          additionalImages.unshift(extractData.video);
-        }
-      }
-    } catch (err) {
-      console.warn(
-        "Failed to extract full text, reading RSS summary instead:",
-        err,
-      );
-    }
+  // Extract full article text and multiple real images in bounded parallel batches of 5
+  const EXTRACT_BATCH_SIZE = 5;
+  const extractedArticlesData: any[] = [];
+  for (let i = 0; i < candidateItems.length; i += EXTRACT_BATCH_SIZE) {
+    const batch = candidateItems.slice(i, i + EXTRACT_BATCH_SIZE);
+    const batchResults = await Promise.allSettled(
+      batch.map(async (item) => {
+        let fullText = "";
+        let extractedImages: string[] = [];
+        let extractedHeroImage = "";
+        let extractedVideo = item.video || "";
 
-    extractedArticlesData.push({
-      ...item,
-      sourceImageUrl,
-      additionalImages,
-      content:
-        fullText ||
-        item.description ||
-        "Article content not available. Please deduce from title.",
-    });
+        try {
+          const extractRes = await fetchWithTimeout(
+            `/api/extract-article?url=${encodeURIComponent(item.link)}`,
+            undefined,
+            10000,
+          );
+          const extractData = await extractRes.json().catch(() => null);
+          if (extractData) {
+            if (extractRes.ok && extractData.content) {
+              fullText = extractData.content;
+            }
+            if (extractData.image && isValidHttpImageUrl(extractData.image)) {
+              extractedHeroImage = extractData.image;
+            }
+            if (Array.isArray(extractData.images)) {
+              extractedImages = extractData.images.filter((u: any) =>
+                typeof u === "string" && isValidHttpImageUrl(u),
+              );
+            }
+            if (extractData.video && isValidHttpImageUrl(extractData.video)) {
+              extractedVideo = extractData.video;
+            }
+          }
+        } catch (err) {
+          console.warn(
+            "Failed to extract full text, reading RSS summary instead:",
+            err,
+          );
+        }
+
+        // Combine real still images with priority: page og:image/content images first, then RSS thumbnail
+        const realStillImages = mergeUniqueImages([
+          extractedHeroImage,
+          ...extractedImages,
+          item.image,
+        ]);
+
+        const additionalImages: string[] = [];
+        if (extractedVideo) {
+          additionalImages.push(extractedVideo);
+        }
+        additionalImages.push(...realStillImages);
+
+        return {
+          ...item,
+          sourceImageUrl: realStillImages[0] || "",
+          realStillImages,
+          additionalImages,
+          content:
+            fullText ||
+            item.description ||
+            "Article content not available. Please deduce from title.",
+        };
+      }),
+    );
+
+    for (const res of batchResults) {
+      if (res.status === "fulfilled") {
+        extractedArticlesData.push(res.value);
+      }
+    }
   }
 
   const promptContext = extractedArticlesData
@@ -1057,7 +1167,6 @@ export const fetchDailyNews = async (
     .map((t) => `- ${t}`)
     .join("\n");
 
-  try {
     const prompt = `
       VIRAL NEWS SCORING ENGINE & REEL SELECTION GATEKEEPER (KKT NEWS)
 
@@ -1198,15 +1307,6 @@ export const fetchDailyNews = async (
     let rawText = "[]";
 
     if (aiModel === "openrouter") {
-      const openRouterKey =
-        (import.meta as any).env?.VITE_OPENROUTER_API_KEY ||
-        (typeof process !== "undefined" ? process.env.OPENROUTER_API_KEY : "");
-      if (!openRouterKey) {
-        throw new Error(
-          "OpenRouter API Key is missing. Please set VITE_OPENROUTER_API_KEY in the environment.",
-        );
-      }
-
       const hindiQualityPrompt = `
 निम्न समाचार को शुद्ध, स्पष्ट और स्वाभाविक हिंदी में दोबारा लिखो।
 
@@ -1230,71 +1330,30 @@ CRITICAL: आउटपुट देने से पहले, एक बार 
         hindiQualityPrompt +
         "\n\nCRITICAL: Respond ONLY with valid JSON array, starting with [ and ending with ]. Do NOT wrap it in ```json\n...\n``` blocks. Do NOT include any conversational text before or after the JSON. Ensure there is no punctuation (like . or ।) outside of the double quotes. Valid JSON ONLY. Do NOT use double quotes inside your string values (use single quotes for quotes within text).";
 
-      let response = await fetch(
-        "https://openrouter.ai/api/v1/chat/completions",
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${openRouterKey.trim()}`,
-            "HTTP-Referer":
-              typeof window !== "undefined"
-                ? window.location.href
-                : "https://myapp.com",
-            "X-Title": "News Applet",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            model: "openai/gpt-oss-120b:free",
-            messages: [
-              {
-                role: "user",
-                content: promptWithFormatInstruction,
-              },
-            ],
-          }),
+      const response = await fetch(`${getApiBaseUrl()}/api/openrouter`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
         },
-      );
+        body: JSON.stringify({
+          prompt: promptWithFormatInstruction,
+          referer:
+            typeof window !== "undefined"
+              ? window.location.href
+              : "https://kktnews.vercel.app",
+        }),
+      });
 
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        console.warn(
-          `Primary OpenRouter model failed with status ${response.status}. Falling back to openrouter/free...`,
+        throw new Error(
+          data?.error || `OpenRouter API error (status ${response.status})`,
         );
-        response = await fetch(
-          "https://openrouter.ai/api/v1/chat/completions",
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${openRouterKey.trim()}`,
-              "HTTP-Referer":
-                typeof window !== "undefined"
-                  ? window.location.href
-                  : "https://myapp.com",
-              "X-Title": "News Applet",
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              model: "openrouter/free",
-              messages: [
-                {
-                  role: "user",
-                  content: promptWithFormatInstruction,
-                },
-              ],
-            }),
-          },
-        );
-      }
-
-      if (!response.ok) {
-        throw new Error(`OpenRouter API error: ${await response.text()}`);
       }
 
       console.log("OpenRouter Response received...");
-      const data = await response.json();
-      rawText = data.choices?.[0]?.message?.content || "[]";
-
+      rawText = data?.text || "[]";
       console.log("OpenRouter request complete.");
-      // Because we initialized rawText to "[]", if it returned something valid we don't need to strip anything, but typically we want to replace the `let rawText = "[]"` with the real content. Wait, `rawText` starts as `"[]"`. By overwriting it with `data.choices[...].content`, the previous `"[]"` is discarded.
     } else {
       // Use Gemini
       const promptWithFormatInstruction =
@@ -1360,118 +1419,82 @@ CRITICAL: आउटपुट देने से पहले, एक बार 
         try {
           const dp = (a as any).imageGenerationPlan || {};
 
-          let additionalImages: string[] = [];
-
-          // Guarantee real RSS image by matching candidate data, fallback to AI output
-          let realCandidateImage = null;
+          // Guarantee real RSS/page images first; match candidate by ID, canonical URL, or title
           let matchedCandidate = null;
+          const parsedCandidateId =
+            typeof (a as any).candidateId === "number"
+              ? (a as any).candidateId
+              : typeof (a as any).candidateId === "string" && /^\d+$/.test((a as any).candidateId)
+                ? parseInt((a as any).candidateId, 10)
+                : -1;
 
-          if (
-            typeof (a as any).candidateId === "number" &&
-            extractedArticlesData[(a as any).candidateId]
-          ) {
-            matchedCandidate = extractedArticlesData[(a as any).candidateId];
-            realCandidateImage = matchedCandidate.sourceImageUrl;
+          if (parsedCandidateId >= 0 && extractedArticlesData[parsedCandidateId]) {
+            matchedCandidate = extractedArticlesData[parsedCandidateId];
           }
 
-          if (!realCandidateImage) {
+          if (!matchedCandidate) {
+            const targetCanonUrl = normalizeCanonicalUrl(a.sourceUrl);
             matchedCandidate =
-              extractedArticlesData.find((cad) => cad.link === a.sourceUrl) ||
               extractedArticlesData.find(
                 (cad) =>
-                  a.title.includes(cad.title.substring(0, 15)) ||
-                  cad.title.includes(a.title.substring(0, 15)),
+                  targetCanonUrl &&
+                  normalizeCanonicalUrl(cad.link) === targetCanonUrl,
+              ) ||
+              extractedArticlesData.find((cad) =>
+                isTitleSimilar(a.title, cad.title),
               );
-            if (matchedCandidate)
-              realCandidateImage = matchedCandidate.sourceImageUrl;
           }
 
-          if (matchedCandidate && matchedCandidate.additionalImages) {
-            additionalImages = [...matchedCandidate.additionalImages];
-          }
+          const candidateVideos = (matchedCandidate?.additionalImages || []).filter(
+            (u: string) => isVideoMediaUrl(u),
+          );
+          const realStillImages = mergeUniqueImages([
+            ...(matchedCandidate?.realStillImages || []),
+            matchedCandidate?.sourceImageUrl,
+            (a as any).sourceImageUrl,
+          ]);
 
-          let heroImage =
-            realCandidateImage && realCandidateImage !== "none"
-              ? realCandidateImage
-              : null;
-          if (!heroImage) {
-            heroImage =
-              (a as any).sourceImageUrl && (a as any).sourceImageUrl !== "none"
-                ? (a as any).sourceImageUrl
-                : null;
-          }
+          let heroImage: string | null = realStillImages[0] || null;
+          let additionalImages: string[] = [...candidateVideos, ...realStillImages];
 
-          if (heroImage && !additionalImages.includes(heroImage)) {
-            additionalImages.push(heroImage);
-          }
-
-          // If there's only 1 (or 0) images in additionalImages, generate an AI image based on major keywords
-          if (additionalImages.length <= 1) {
+          // Strict RSS-first priority: invoke AI image generation ONLY when ZERO real images were extracted
+          if (!heroImage && realStillImages.length === 0) {
             const imagePromptToUse =
               dp.englishImagePrompt || (a as any).seoTitle || a.title;
             console.log(
-              "Only 0 or 1 image found in RSS. Generating an AI image based on keywords:",
+              "Zero real RSS/page images found. Generating fallback AI image:",
               imagePromptToUse,
             );
-            try {
-              let aiGenImg = null;
-              if (imageGenModel === "gemini") {
-                const base64Img = await generateAiImage(imagePromptToUse);
-                aiGenImg = await uploadImage(base64Img);
-              } else {
-                aiGenImg = await getStockImageUrl(imagePromptToUse, category);
-              }
-              if (aiGenImg) {
-                additionalImages.push(aiGenImg);
-              }
-            } catch (err) {
-              console.error(
-                "Additional AI Image generation failed, fallback to Cloudflare",
-                err,
-              );
+
+            const useCloudflareFirst =
+              imageGenModel === "cloudflare" || geminiImagePermissionDenied;
+
+            if (useCloudflareFirst) {
+              heroImage = await getStockImageUrl(imagePromptToUse, category);
+            } else {
               try {
-                let aiGenImg = await getStockImageUrl(
-                  imagePromptToUse,
-                  category,
-                );
-                if (aiGenImg) additionalImages.push(aiGenImg);
-              } catch (fallbackErr) {
-                console.error(
-                  "Additional AI image fallback also failed",
-                  fallbackErr,
-                );
-              }
-            }
-          }
-
-          (a as any).additionalImages = additionalImages;
-
-          // If no heroImage found at all, fallback to Gemini or Cloudflare
-          if (!heroImage) {
-            const imagePromptToUse =
-              dp.englishImagePrompt || (a as any).seoTitle || a.title;
-            console.log(
-              "No RSS image found. Falling back to AI Image generation with prompt:",
-              imagePromptToUse,
-            );
-
-            try {
-              if (imageGenModel === "gemini") {
                 console.log("Generating AI hero image with Gemini...");
                 const base64Img = await generateAiImage(imagePromptToUse);
                 heroImage = await uploadImage(base64Img);
-              } else {
-                console.log("Generating AI hero image with Cloudflare...");
+              } catch (err) {
+                console.warn(
+                  "Gemini image generation unavailable, falling back to Cloudflare:",
+                  err,
+                );
                 heroImage = await getStockImageUrl(imagePromptToUse, category);
               }
-            } catch (err) {
-              console.error(
-                "Image generation failed, fallback to Cloudflare",
-                err,
-              );
-              heroImage = await getStockImageUrl(imagePromptToUse, category);
             }
+
+            if (heroImage && !additionalImages.includes(heroImage)) {
+              additionalImages.push(heroImage);
+            }
+          } else {
+            console.log(
+              `Using ${realStillImages.length} real RSS/article image(s) — skipping AI image generation.`,
+            );
           }
+
+          (a as any).additionalImages = additionalImages;
 
           if (heroImage) {
             console.log(
@@ -1523,7 +1546,7 @@ CRITICAL: आउटपुट देने से पहले, एक बार 
                 );
               }
             } catch (err: any) {
-              console.error("Frontend Collage generation failed:", err);
+              console.warn("Frontend Collage generation failed, using raw heroImage:", err);
               imageUrl = finalHeroImageUrl;
             }
           }
@@ -1581,9 +1604,37 @@ CRITICAL: आउटपुट देने से पहले, एक बार 
         facebookCaption: a.facebookCaption,
       };
 
+      // Final pre-save duplicate guardrail (checks in-memory history + fresh latest DB records)
+      const articleCanonUrl = normalizeCanonicalUrl(a.sourceUrl);
+      let isDuplicateBeforeSave =
+        (articleCanonUrl && existingUrlSet.has(articleCanonUrl)) ||
+        existingTitles.some((t) => isTitleSimilar(title, t));
+
+      if (!isDuplicateBeforeSave) {
+        try {
+          const { data: latestCheck } = await getArticles(1, 50);
+          isDuplicateBeforeSave = latestCheck.some((existing) => {
+            const exUrl = normalizeCanonicalUrl(existing.sourceUrl || existing.source);
+            return (
+              (articleCanonUrl && exUrl === articleCanonUrl) ||
+              isTitleSimilar(title, existing.title)
+            );
+          });
+        } catch (checkErr) {
+          console.warn("Pre-save duplicate verification failed, proceeding carefully:", checkErr);
+        }
+      }
+
+      if (isDuplicateBeforeSave) {
+        console.log(`Skipping duplicate article before save: ${title}`);
+        continue;
+      }
+
       // Save to Supabase Database
       const savedArticle = await createArticle(articleData);
       articles.push(savedArticle);
+      if (articleCanonUrl) existingUrlSet.add(articleCanonUrl);
+      existingTitles.push(title);
 
       // Cache SEO fields in localStorage for viral post generator
       try {
@@ -1607,10 +1658,13 @@ CRITICAL: आउटपुट देने से पहले, एक बार 
 
       console.log(`Published: ${savedArticle.title}`);
 
-      // Cooldown to avoid rate limits
-      if (rawArticles.indexOf(a) < rawArticles.length - 1) {
-        console.log("Cooldown for 5 seconds...");
-        await delay(5000);
+      // Skip cooldown for single-article runs; shorten otherwise
+      if (
+        gatekeeperApproved.length > 1 &&
+        gatekeeperApproved.indexOf(a) < gatekeeperApproved.length - 1
+      ) {
+        console.log("Cooldown for 1.5 seconds...");
+        await delay(1500);
       }
     }
 
@@ -1618,6 +1672,8 @@ CRITICAL: आउटपुट देने से पहले, एक बार 
   } catch (error: any) {
     console.error("Daily News Fetch Error:", error);
     throw new Error(`Failed to fetch daily news: ${error.message}`);
+  } finally {
+    isDailyNewsFetchInProgress = false;
   }
 };
 
@@ -2051,6 +2107,11 @@ IMPORTANT: If a reference image is provided, you MUST match the face of the pers
     }
 
     if (!ai) throw new Error("API Key missing");
+    if (geminiImagePermissionDenied) {
+      const cfErr: any = new Error("Gemini image unavailable; using Cloudflare fallback.");
+      cfErr.status = 403;
+      throw cfErr;
+    }
     const response = await ai.models.generateContent({
       model: "models/imagen-3.0-generate-002", // Use stable imagen alias
       contents: { parts },
@@ -2064,8 +2125,22 @@ IMPORTANT: If a reference image is provided, you MUST match the face of the pers
     }
 
     throw new Error("No image data in response");
-  } catch (error) {
-    console.error("AI Viral Image Generation Error:", error);
+  } catch (error: any) {
+    const msg = String(error?.message || error || "");
+    const shouldFallbackToCloudflare =
+      imageGenModel === "gemini" &&
+      (isPermissionDeniedError(error) || error?.status === 404 || /NOT_FOUND|404/i.test(msg));
+
+    if (isPermissionDeniedError(error)) {
+      geminiImagePermissionDenied = true;
+    }
+
+    if (shouldFallbackToCloudflare) {
+      console.warn("Gemini viral image model unavailable, falling back to Cloudflare:", msg);
+      return await generateViralImage(prompt, referenceImageBase64, "cloudflare");
+    }
+
+    console.warn("AI Viral Image Generation Error:", error);
     throw error;
   }
 };

@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { getAssets, deleteAsset } from '../services/workerService';
-import { getWorkers } from '../services/workerService';
-import { MapPin, Phone, Calendar, Store, Trash2, ExternalLink } from 'lucide-react';
+import { getAssets, deleteAsset, getWorkers } from '../services/workerService';
+import { getReadableSupabaseError } from '../services/supabase';
+import { MapPin, Phone, Calendar, Store, Trash2, ExternalLink, AlertTriangle, RefreshCw } from 'lucide-react';
 
 export const ManageLeads: React.FC = () => {
   const [leads, setLeads] = useState<any[]>([]);
   const [workers, setWorkers] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
     fetchData();
@@ -14,32 +15,40 @@ export const ManageLeads: React.FC = () => {
 
   const fetchData = async () => {
     setIsLoading(true);
-    const [allAssets, allWorkers] = await Promise.all([
-      getAssets(),
-      getWorkers()
-    ]);
-    
-    // Filter leads and parse JSON
-    const leadAssets = allAssets.filter(a => a.fileName === 'lead.json' || a.id.startsWith('lead_'));
-    const parsedLeads = leadAssets.map(a => {
-      let data = {};
-      try {
-        data = JSON.parse(a.fileUrl);
-      } catch(e) {}
+    setLoadError(null);
+    try {
+      const [allAssets, allWorkers] = await Promise.all([
+        getAssets(),
+        getWorkers()
+      ]);
       
-      const worker = allWorkers.find(w => w.id === a.senderId);
+      // Filter leads and parse JSON
+      const leadAssets = allAssets.filter(a => a.fileName === 'lead.json' || a.id.startsWith('lead_'));
+      const parsedLeads = leadAssets.map(a => {
+        let data = {};
+        try {
+          data = JSON.parse(a.fileUrl);
+        } catch(e) {}
+        
+        const worker = allWorkers.find(w => w.id === a.senderId);
+        
+        return {
+          ...a,
+          leadData: data as any,
+          workerName: worker ? worker.name : a.senderId,
+          workerId: a.senderId
+        };
+      });
       
-      return {
-        ...a,
-        leadData: data as any,
-        workerName: worker ? worker.name : a.senderId,
-        workerId: a.senderId
-      };
-    });
-    
-    setLeads(parsedLeads);
-    setWorkers(allWorkers);
-    setIsLoading(false);
+      setLeads(parsedLeads);
+      setWorkers(allWorkers);
+    } catch (error) {
+      const readableError = getReadableSupabaseError(error, 'Failed to load leads.');
+      console.warn('Could not load leads:', readableError);
+      setLoadError(readableError);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleDelete = async (id: string) => {
@@ -51,6 +60,25 @@ export const ManageLeads: React.FC = () => {
 
   if (isLoading) {
     return <div className="p-8 text-center text-slate-500">Loading leads...</div>;
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-6 bg-red-50 border border-red-200 rounded-xl flex items-start gap-3">
+        <AlertTriangle className="text-red-600 shrink-0 mt-0.5" size={20} />
+        <div>
+          <h3 className="font-bold text-red-800 text-sm">Unable to load leads</h3>
+          <p className="text-red-700 text-sm mt-1">{loadError}</p>
+          <button
+            type="button"
+            onClick={fetchData}
+            className="mt-3 text-xs font-bold text-red-700 hover:text-red-900 underline inline-flex items-center gap-1"
+          >
+            <RefreshCw size={12} /> Retry
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (

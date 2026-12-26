@@ -7,8 +7,8 @@ import dotenv from "dotenv";
 
 dotenv.config();
 
-const supabaseUrl = process.env.VITE_SUPABASE_URL || "";
-const supabaseKey = process.env.VITE_SUPABASE_ANON_KEY || "";
+const supabaseUrl = (process.env.VITE_SUPABASE_URL || "").trim().replace(/\/rest\/v1\/?$/i, "").replace(/\/+$/, "");
+const supabaseKey = (process.env.VITE_SUPABASE_ANON_KEY || "").trim();
 let supabase: any = null;
 if (supabaseUrl && supabaseKey) {
   try {

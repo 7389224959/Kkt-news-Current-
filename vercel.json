@@ -7,6 +7,12 @@
     },
     "api/search-images.ts": {
       "maxDuration": 60
+    },
+    "api/gemini.js": {
+      "maxDuration": 60
+    },
+    "api/openrouter.js": {
+      "maxDuration": 60
     }
   },
   "rewrites": [

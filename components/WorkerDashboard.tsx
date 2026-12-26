@@ -4,10 +4,10 @@ import { motion } from 'framer-motion';
 import {
   LayoutDashboard, CheckSquare, Wallet, Trophy, Award, BookOpen, Users, Clock, 
   Contact, Bell, User, Search, MessageSquare, LogOut, ChevronRight, Loader2, Download, Share2, 
-  CheckCircle, XCircle, Edit, MapPin, Calendar, Camera, ArrowLeft, Folder, Upload, Trash2 
+  CheckCircle, XCircle, Edit, MapPin, Calendar, Camera, ArrowLeft, Folder, Upload, Trash2, AlertTriangle, RefreshCw 
 } from 'lucide-react';
 import { getWorkers, saveWorker, getTasks, saveTask, getAssets, saveAsset, deleteAsset, saveClient } from '../services/workerService';
-import { uploadImage } from '../services/supabase';
+import { uploadImage, getReadableSupabaseError } from '../services/supabase';
 
 
 
@@ -27,6 +27,7 @@ export const WorkerDashboard: React.FC<{ onLogout: () => void; workerId?: string
   const finalWorkerId = workerId || 'KKT-W-2048';
   
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [workerInfo, setWorkerInfo] = useState({
     name: '',
     id: finalWorkerId,
@@ -48,9 +49,15 @@ export const WorkerDashboard: React.FC<{ onLogout: () => void; workerId?: string
   const [workerAssets, setWorkerAssets] = useState<any[]>([]);
   const [allTasks, setAllTasks] = useState<any[]>([]);
 
-  React.useEffect(() => {
-    const loadData = async () => {
-      const workers = await getWorkers();
+  const loadWorkspaceData = React.useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const [workers, tasks, assets] = await Promise.all([
+        getWorkers(),
+        getTasks(),
+        getAssets()
+      ]);
       const me = workers.find((w: any) => w.id === finalWorkerId);
       if (me) {
         setWorkerInfo(prev => ({
@@ -69,12 +76,10 @@ export const WorkerDashboard: React.FC<{ onLogout: () => void; workerId?: string
         }));
       }
 
-      const tasks = await getTasks();
       setAllTasks(tasks);
       const myTasks = tasks.filter((t: any) => t.assignedTo === finalWorkerId);
       setWorkerTasks(myTasks);
 
-      const assets = await getAssets();
       setWorkerAssets(assets.filter((a: any) => a.receiverId === 'all' || a.receiverId === finalWorkerId || a.senderId === finalWorkerId));
             
       const notifAsset = assets.find((a: any) => a.receiverId === (me?.id || finalWorkerId) && a.fileName === 'notifications.json');
@@ -88,10 +93,18 @@ export const WorkerDashboard: React.FC<{ onLogout: () => void; workerId?: string
       } else {
         setNotifications([]);
       }
+    } catch (error) {
+      const readableError = getReadableSupabaseError(error, 'Failed to load worker workspace.');
+      console.warn('Could not load worker workspace:', readableError);
+      setLoadError(readableError);
+    } finally {
       setIsLoading(false);
-    };
-    loadData();
+    }
   }, [finalWorkerId]);
+
+  React.useEffect(() => {
+    loadWorkspaceData();
+  }, [loadWorkspaceData]);
 
 
 
@@ -112,10 +125,16 @@ export const WorkerDashboard: React.FC<{ onLogout: () => void; workerId?: string
   
   const handleUpdateProfile = async (updatedData: any) => {
     setWorkerInfo(prev => ({ ...prev, ...updatedData }));
-    const workers = await getWorkers();
-    const targetWorker = workers.find((w: any) => w.id === finalWorkerId);
-    if (targetWorker) {
-      await saveWorker({ ...targetWorker, ...updatedData });
+    try {
+      const workers = await getWorkers();
+      const targetWorker = workers.find((w: any) => w.id === finalWorkerId);
+      if (targetWorker) {
+        await saveWorker({ ...targetWorker, ...updatedData });
+      }
+    } catch (error) {
+      const readableError = getReadableSupabaseError(error, 'Failed to update profile.');
+      console.warn('Could not update worker profile:', readableError);
+      setLoadError(readableError);
     }
   };
 
@@ -152,6 +171,34 @@ export const WorkerDashboard: React.FC<{ onLogout: () => void; workerId?: string
         <div className="flex flex-col items-center gap-4 text-slate-500">
           <div className="animate-spin text-blue-600"><Loader2 size={32} /></div>
           <p className="font-medium">Loading workspace...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white border border-red-200 rounded-2xl p-6 shadow-sm text-center">
+          <AlertTriangle className="text-red-600 mx-auto mb-3" size={32} />
+          <h2 className="text-lg font-bold text-slate-900 mb-2">Unable to load workspace</h2>
+          <p className="text-sm text-slate-600 mb-5">{loadError}</p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={loadWorkspaceData}
+              className="px-5 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-bold hover:bg-blue-700 inline-flex items-center gap-2"
+            >
+              <RefreshCw size={14} /> Retry
+            </button>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="px-5 py-2.5 bg-slate-100 text-slate-700 rounded-lg text-sm font-bold hover:bg-slate-200"
+            >
+              Logout
+            </button>
+          </div>
         </div>
       </div>
     );
