@@ -59,7 +59,11 @@ async function startServer() {
     if (req.path === '/health') return next();
     
     try {
-      const apiPath = req.path.replace(/^\//, '').split('?')[0];
+      let apiPath = req.path.replace(/^\//, '').split('?')[0];
+      if (apiPath === 'openrouter') {
+        apiPath = 'gemini';
+        req.body = { ...(req.body || {}), provider: 'openrouter' };
+      }
       let filePath = path.join(process.cwd(), 'api', `${apiPath}.js`);
       
       if (!fs.existsSync(filePath)) {

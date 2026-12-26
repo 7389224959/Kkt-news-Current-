@@ -1330,12 +1330,13 @@ CRITICAL: आउटपुट देने से पहले, एक बार 
         hindiQualityPrompt +
         "\n\nCRITICAL: Respond ONLY with valid JSON array, starting with [ and ending with ]. Do NOT wrap it in ```json\n...\n``` blocks. Do NOT include any conversational text before or after the JSON. Ensure there is no punctuation (like . or ।) outside of the double quotes. Valid JSON ONLY. Do NOT use double quotes inside your string values (use single quotes for quotes within text).";
 
-      const response = await fetch(`${getApiBaseUrl()}/api/openrouter`, {
+      const response = await fetch(`${getApiBaseUrl()}/api/gemini?provider=openrouter`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
+          provider: "openrouter",
           prompt: promptWithFormatInstruction,
           referer:
             typeof window !== "undefined"

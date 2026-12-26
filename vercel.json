@@ -10,12 +10,10 @@
     },
     "api/gemini.js": {
       "maxDuration": 60
-    },
-    "api/openrouter.js": {
-      "maxDuration": 60
     }
   },
   "rewrites": [
+    { "source": "/api/openrouter", "destination": "/api/gemini?provider=openrouter" },
     { "source": "/article/:slug", "destination": "/api/article?slug=:slug" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
